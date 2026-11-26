@@ -1,8 +1,8 @@
 """Extract source RBC snapshot files and split into three logically distinct feeds.
 
-This is an *offline replay* of RBC data originally collected from the public website.
-To refresh it, replace data/rbc_news.json and data/rbc_news.csv with exports
-from the user's RBC parser; the DAGs pick up these files at every run.
+This is an offline replay of RBC data originally collected from the public website.
+Refresh the JSON and, if present, the CSV export together. Metadata and
+categories use the JSON when there is no CSV export.
 """
 from __future__ import annotations
 
@@ -15,6 +15,13 @@ from typing import Any
 from .config import DATASETS, csv_path, json_path
 
 REQUIRED = frozenset({"url", "title", "category", "published_at", "source"})
+
+
+def metadata_csv(csv_file: Path | None = None) -> Path | None:
+    if csv_file is not None:
+        return Path(csv_file)
+    candidate = csv_path()
+    return candidate if candidate.is_file() else None
 
 
 def read_json(path: Path | None = None) -> list[dict[str, Any]]:
@@ -61,7 +68,8 @@ def extract_dataset(dataset: str, *, json_file: Path | None = None,
             for n in news
         ]
     else:
-        news = read_csv(csv_file)
+        metadata_file = metadata_csv(csv_file)
+        news = read_csv(metadata_file) if metadata_file is not None else read_json(json_file)
         if dataset == "news_metadata":
             rows = [
                 {"row_id": n["url"], "category": n.get("category") or "Без категории",
@@ -87,5 +95,9 @@ def validate_dataset(dataset: str, **paths: Any) -> dict[str, Any]:
         "dataset": dataset,
         "extracted_rows": len(rows),
         "unique_keys": len(keys),
-        "source_format": "JSON" if dataset == "news_content" else "CSV",
+        "source_format": (
+            "JSON"
+            if dataset == "news_content" or metadata_csv(paths.get("csv_file")) is None
+            else "CSV"
+        ),
     }

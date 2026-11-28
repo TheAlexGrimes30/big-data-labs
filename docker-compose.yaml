@@ -155,7 +155,7 @@ services:
     <<: *airflow-common
     command: api-server
     ports:
-      - '127.0.0.1:8080:8080'
+      - '127.0.0.1:8081:8080'
     depends_on:
       <<: *airflow-deps
       airflow-init:

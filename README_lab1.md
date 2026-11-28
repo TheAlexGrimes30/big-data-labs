@@ -21,7 +21,7 @@
 В качестве единого источника используются публикации **[РБК](https://www.rbc.ru/short_news)**. Для воспроизводимости ETL-процессы читают локально сохранённый снимок новостей:
 
 - `data/rbc_news.json` — структурированные записи новостей, включая содержание;
-- `data/rbc_news.csv` — табличное представление метаданных.
+- `data/rbc_news.csv` — опциональный экспорт метаданных. Когда файла нет, DAG метаданных и категорий используют JSON.
 
 Исходный сбор новостей реализован отдельно в `parser.py` (Selenium и BeautifulSoup). **Важно:** текущие DAG не запускают парсер при каждом выполнении; стадия `Extract` читает подготовленные JSON/CSV. Это позволяет повторять загрузку без зависимости от доступности сайта, но не является непрерывным онлайн-сбором.
 
@@ -29,9 +29,9 @@
 
 | Набор | DAG | Назначение | Источник для Extract |
 |---|---|---|---|
-| Метаданные | `rbc_ods_news_metadata` | Заголовок, URL, категория, даты и статус обработки | CSV |
+| Метаданные | `rbc_ods_news_metadata` | Заголовок, URL, категория, даты и статус обработки | CSV или JSON |
 | Содержимое новостей | `rbc_ods_news_content` | Записи публикаций с содержанием и сопутствующими полями | JSON |
-| Категории | `rbc_ods_categories` | Уникальные категории публикаций | CSV |
+| Категории | `rbc_ods_categories` | Уникальные категории публикаций | CSV или JSON |
 
 Для снимка метаданных проверено **475 записей** и **32 категории**.
 
@@ -76,7 +76,7 @@ PostgreSQL, MongoDB и ClickHouse — три основные сравнивае
 ## 4. Структура проекта
 
 ```text
-lab1/
+./
 ├── docker-compose.yaml
 ├── Dockerfile
 ├── docker-requirements.txt
@@ -110,11 +110,10 @@ lab1/
 
 **Требования:** установленный Docker с поддержкой Compose, свободные локальные порты сервисов, достаточный объём оперативной памяти для одновременного запуска Airflow и СУБД.
 
-Из каталога `lab1`:
+Из корня репозитория:
 
 ```bash
-docker compose build
-docker compose up -d
+docker compose up -d --build --wait postgres-ods clickhouse mongodb redis-ods airflow-apiserver airflow-scheduler airflow-dag-processor
 docker compose ps
 ```
 
@@ -160,7 +159,7 @@ docker compose logs -f airflow-scheduler
 
 В ClickHouse обычный `count()` после повторных загрузок показывал 950 физических строк, а запрос с `FINAL` — 475 логических записей. Это ожидаемое поведение выбранного движка до слияния частей.
 
-Примеры команд проверки (из каталога `lab1`):
+Примеры команд проверки из корня репозитория:
 
 ```bash
 # PostgreSQL
@@ -228,7 +227,7 @@ docker compose exec clickhouse clickhouse-client \
 
 ![Время агрегации, 5000 записей](reports/aggregate_5000.svg)
 
-Исходные результаты доступны в [`reports/benchmark_results.csv`](reports/benchmark_results.csv).
+Скрипт бенчмарка сохраняет результаты в `reports/benchmark_results.csv`.
 
 ### 7.4. Интерпретация
 

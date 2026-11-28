@@ -1,5 +1,6 @@
 from .extract import validate_dataset
 from .storages import load_target, verify_dataset
+from .assets import ODS_ASSETS
 from datetime import datetime, timezone
 from airflow.sdk import dag, task
 
@@ -38,7 +39,7 @@ def create_dag(dataset: str):
         def load_redis() -> dict:
             return load_target(dataset, "redis")
 
-        @task
+        @task(outlets=[ODS_ASSETS[dataset]])
         def verify_all() -> list[dict]:
             return verify_dataset(dataset)
 

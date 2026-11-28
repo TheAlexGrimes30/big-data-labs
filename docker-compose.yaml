@@ -1,7 +1,8 @@
+name: lab1
+
 x-airflow-common: &airflow-common
   build:
-    context: ..
-    dockerfile: lab1/Dockerfile
+    context: .
   image: ${AIRFLOW_IMAGE_NAME:-rbc-airflow-lab1:3.1.7}
   environment: &airflow-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
@@ -32,6 +33,12 @@ x-airflow-common: &airflow-common
     ETL_MONGODB_DB: ods
     ETL_REDIS_HOST: redis-ods
     ETL_REDIS_PORT: '6379'
+    SUPERSET_URL: http://superset:8088
+    SUPERSET_USERNAME: ${SUPERSET_USERNAME:-admin}
+    SUPERSET_PASSWORD: ${SUPERSET_PASSWORD:-admin}
+    OPENMETADATA_URL: http://openmetadata-server:8585
+    OPENMETADATA_EMAIL: ${OPENMETADATA_EMAIL:-admin@open-metadata.org}
+    OPENMETADATA_PASSWORD: ${OPENMETADATA_PASSWORD:-admin}
   volumes:
     - ./dags:/opt/airflow/dags
     - ./logs:/opt/airflow/logs
@@ -67,7 +74,7 @@ services:
       POSTGRES_PASSWORD: ${ODS_POSTGRES_PASSWORD:-etl_password}
       POSTGRES_DB: ods
     ports:
-      - '127.0.0.1:5433:5432'
+      - '127.0.0.1:${ODS_POSTGRES_PORT:-5433}:5432'
     volumes:
       - pg-ods:/var/lib/postgresql/data
     healthcheck:
@@ -138,6 +145,7 @@ services:
         chown -R "$${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,config,plugins,reports}
     environment:
       <<: *airflow-env
+      AIRFLOW_UID: ${AIRFLOW_UID:-50000}
       _AIRFLOW_DB_MIGRATE: 'true'
       _AIRFLOW_WWW_USER_CREATE: 'true'
       _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
@@ -147,7 +155,7 @@ services:
     <<: *airflow-common
     command: api-server
     ports:
-      - '127.0.0.1:8080:8080'
+      - '127.0.0.1:8081:8080'
     depends_on:
       <<: *airflow-deps
       airflow-init:
@@ -193,9 +201,124 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
+  superset:
+    build: ./superset
+    image: rbc-superset:4.1.2
+    ports:
+      - '127.0.0.1:8088:8088'
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:-rbc-local-bi-superset-secret-key-4.1.2}
+      SUPERSET_USERNAME: ${SUPERSET_USERNAME:-admin}
+      SUPERSET_PASSWORD: ${SUPERSET_PASSWORD:-admin}
+    entrypoint: [/bin/bash, -ec]
+    command:
+      - |
+        superset db upgrade
+        superset fab create-admin --username "$${SUPERSET_USERNAME}" --password "$${SUPERSET_PASSWORD}" \
+          --firstname RBC --lastname Admin --email admin@example.org
+        superset init
+        exec gunicorn --bind 0.0.0.0:8088 --workers 1 --threads 4 --timeout 120 'superset.app:create_app()'
+    volumes:
+      - superset-home:/app/superset_home
+    depends_on:
+      postgres-ods:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8088/health]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  om-postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: openmetadata_user
+      POSTGRES_PASSWORD: openmetadata_password
+      POSTGRES_DB: openmetadata_db
+    volumes:
+      - om-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, openmetadata_user, -d, openmetadata_db]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.4
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: 'false'
+      ES_JAVA_OPTS: '-Xms512m -Xmx512m'
+    volumes:
+      - om-search:/usr/share/elasticsearch/data
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s" | grep -Eq "yellow|green"']
+      interval: 10s
+      timeout: 8s
+      retries: 20
+      start_period: 30s
+
+  openmetadata-migrate:
+    image: docker.getcollate.io/openmetadata/server:1.6.4
+    command: ['./bootstrap/openmetadata-ops.sh', migrate]
+    environment: &openmetadata-env
+      OPENMETADATA_CLUSTER_NAME: openmetadata
+      SERVER_PORT: '8585'
+      SERVER_ADMIN_PORT: '8586'
+      AUTHORIZER_CLASS_NAME: org.openmetadata.service.security.DefaultAuthorizer
+      AUTHORIZER_REQUEST_FILTER: org.openmetadata.service.security.JwtFilter
+      AUTHORIZER_ADMIN_PRINCIPALS: '[admin]'
+      AUTHORIZER_PRINCIPAL_DOMAIN: open-metadata.org
+      AUTHENTICATION_PROVIDER: basic
+      AUTHENTICATION_PUBLIC_KEYS: '[http://localhost:8585/api/v1/system/config/jwks]'
+      AUTHENTICATION_JWT_PRINCIPAL_CLAIMS: '[email,preferred_username,sub]'
+      RSA_PUBLIC_KEY_FILE_PATH: ./conf/public_key.der
+      RSA_PRIVATE_KEY_FILE_PATH: ./conf/private_key.der
+      JWT_ISSUER: open-metadata.org
+      JWT_KEY_ID: Gb389a-9f76-gdjs-a92j-0242bk94356
+      DB_DRIVER_CLASS: org.postgresql.Driver
+      DB_SCHEME: postgresql
+      DB_PARAMS: 'sslmode=disable'
+      DB_USER: openmetadata_user
+      DB_USER_PASSWORD: openmetadata_password
+      DB_HOST: om-postgres
+      DB_PORT: '5432'
+      OM_DATABASE: openmetadata_db
+      ELASTICSEARCH_HOST: elasticsearch
+      ELASTICSEARCH_PORT: '9200'
+      ELASTICSEARCH_SCHEME: http
+      SEARCH_TYPE: elasticsearch
+      SERVER_HOST_API_URL: http://openmetadata-server:8585/api
+      PIPELINE_SERVICE_CLIENT_ENABLED: 'false'
+      OPENMETADATA_HEAP_OPTS: '-Xms512m -Xmx768m'
+    depends_on:
+      om-postgres:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+
+  openmetadata-server:
+    image: docker.getcollate.io/openmetadata/server:1.6.4
+    environment: *openmetadata-env
+    ports:
+      - '127.0.0.1:8585:8585'
+    depends_on:
+      openmetadata-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://localhost:8586/healthcheck]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
 volumes:
   pg-airflow:
   pg-ods:
   clickhouse-ods:
   mongo-ods:
   redis-ods:
+  superset-home:
+  om-postgres:
+  om-search:
